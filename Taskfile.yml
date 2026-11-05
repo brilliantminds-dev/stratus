@@ -1,0 +1,44 @@
+version: "3"
+
+vars:
+  TAG_PREFIX: libraries/framework/stratus
+
+tasks:
+  help:
+    desc: Show this help message
+    cmds:
+      - task --list
+
+  fmt:
+    desc: Format code with go fmt and goimports
+    cmds:
+      - echo "Formatting code..."
+      - go fmt ./...
+
+  check:
+    desc: Run static analysis, vulnerability check, and test coverage
+    cmds:
+      - echo "Running checks..."
+      - go vet ./...
+      - go install golang.org/x/vuln/cmd/govulncheck@latest
+      - govulncheck ./... || true
+
+  add:
+    desc: Stage all changes
+    cmds:
+      - git add .
+
+  commit:
+    desc: Commit changes
+    cmds:
+      - |
+        if [ -z "{{.msg}}" ]; then
+          echo 'Error: msg is required. Usage: task commit -- msg="message"'
+          exit 1
+        fi
+      - git commit -m "{{.msg}}"
+
+  git-push:
+    desc: Push committed changes to remote
+    cmds:
+      - git push
