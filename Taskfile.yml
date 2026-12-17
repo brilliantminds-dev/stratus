@@ -42,3 +42,43 @@ tasks:
     desc: Push committed changes to remote
     cmds:
       - git push
+
+  # =========== test stratus =================
+
+  start-collector-local:
+    desc: Start the collector locally
+    cmds:
+      - |
+        echo "Starting collector locally..."
+        docker run --rm -it \
+        -p 4317:4317 \
+        -p 4318:4318 \
+        -v $(pwd)/examples/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml \
+        otel/opentelemetry-collector-contrib:latest
+        if [ $? -ne 0 ]; then
+          echo "Collector failed to start"
+          exit 1
+        fi
+        echo "Collector started"
+
+  install-sam:
+    desc: Install sam cli
+    cmds:
+      - |
+        if [ sam -v ]; then
+          echo "sam cli already installed"
+          exit 0
+        else
+          echo "Installing sam cli..."
+          brew install aws-sam-cli
+        fi
+
+  run-saml:
+    deps:
+      - install-sam
+    desc: Run SAML example
+    cmds:
+      - | 
+        echo "Running sam for stratus framework..."
+        cd examples && sam build --use-container && sam local invoke -e event.json
+

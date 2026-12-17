@@ -21,7 +21,7 @@ import (
 // - LambdaInterface for AWS Lambda startup behavior
 
 type Stratus struct {
-	Router
+	router
 	MiddleLayers
 	OtelIntegrationEnabled
 	OtelTracerEnabled
@@ -40,7 +40,7 @@ func NewStratus(opts ...StratusOptions) *Stratus {
 	)
 	once.Do(func() {
 		s = withDefaultConfig()
-		s.Router = http.NewServeMux()
+		s.router = http.NewServeMux()
 
 		for _, opt := range opts {
 			opt(&s)
@@ -81,8 +81,8 @@ func UseOtelFlusher(opt bool) StratusOptions {
 // buildHandler builds the final HTTP handler used by the Lambda.
 // It starts with the base router, wraps it with registered middleware,
 // and optionally wraps everything with OpenTelemetry instrumentation.
-func (s *Stratus) buildHandler() Handler {
-	var h = s.Router.(Handler)
+func (s *Stratus) buildHandler() handler {
+	var h = s.router.(handler)
 
 	// Apply middleware in reverse order.
 	// This means middleware registered first becomes the outermost wrapper.
@@ -91,8 +91,8 @@ func (s *Stratus) buildHandler() Handler {
 	//   Use(B)
 	// Final chain:
 	//   A(B(router))
-	for _, mw := range s.MiddleLayers {
-		h = mw(h)
+	for i := len(s.MiddleLayers) - 1; i >= 0; i-- {
+		h = s.MiddleLayers[i](h)
 	}
 
 	// If OpenTelemetry integration is enabled, wrap the final handler
@@ -116,9 +116,13 @@ func (s *Stratus) buildHandler() Handler {
 // StratusAdapter converts an HTTP handler into an AWS Lambda-compatible adapter.
 // The adapter allows normal net/http handlers to run behind API Gateway
 // or Lambda Function URLs.
-func (s *Stratus) StratusAdapter(handler Handler) *httpadapter.HandlerAdapter {
+func (s *Stratus) stratusAdapter(handler handler) *httpadapter.HandlerAdapter {
 	adapter := httpadapter.New(handler)
 	return adapter
+}
+
+func (s *Stratus) httpHandler() http.Handler {
+	return s.buildHandler()
 }
 
 // Start builds the handler, adapts it for Lambda, and starts the Lambda runtime.
@@ -126,20 +130,23 @@ func (s *Stratus) StratusAdapter(handler Handler) *httpadapter.HandlerAdapter {
 // so Lambda invocations are also traced.
 func (s *Stratus) Start() {
 	h := s.buildHandler()
-	adapter := s.StratusAdapter(h)
+
+	adapter := s.stratusAdapter(h)
 	//create otelHandler to build in buildOtelInstrumentHandler
 	//if OtelIntegrationEnabled is true and tracer, meter and flusher
 	//if options are enabled
 	var otelHandler any
 
 	if s.OtelIntegrationEnabled {
+		otlOpts := buildOtelInstrumentHandler(s)
+		defer shutdownTelemetry()
+
 		log.Println("Starting Lambda with Otel Integration Enabled...")
 		// Start Lambda using an OpenTelemetry-instrumented handler.
 
-		otlOpts := buildOtelInstrumentHandler(s)
-
 		// Even if otelOpts remains empty, this call is perfectly valid:
 		otelHandler = otellambda.InstrumentHandler(adapter.Proxy, otlOpts...)
+
 		// Start Lambda with OpenTelemetry instrumentation.
 		lambda.Start(otelHandler)
 		return
