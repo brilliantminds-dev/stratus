@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Stratus Example — Serverless REST API backed by AWS Lambda and ALB.
+  Demonstrates how Stratus adapts ALB invocation events into standard
+  net/http requests, adds OpenTelemetry tracing, and routes to handlers.
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 128
+    Runtime: provided.al2023
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        OTEL_SERVICE_NAME: stratus-example-api
+        OTEL_EXPORTER_OTLP_ENDPOINT: http://localhost:4318
+        OTEL_EXPORTER_OTLP_INSECURE: "true"
+
+Resources:
+
+  # -----------------------------------------------------------------
+  # Lambda Function
+  # -----------------------------------------------------------------
+  StratusExampleFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: go1.x
+    Properties:
+      FunctionName: stratus-example-api
+      CodeUri: cmd/api/
+      Handler: bootstrap
+      Description: >
+        Stratus example API — handles GET / POST / PUT / PATCH / DELETE
+        for the /items resource, including a path-param route /items/{id}.
+      Events:
+        # ALB forwards all paths to the Lambda function.
+        # In a real deployment you would attach this function to an
+        # existing ALB target group; SAM can create the association
+        # automatically via the AlbRequestBasedRouting event source.
+        AlbEvent:
+          Type: AlbRequestBasedRouting
+          Properties:
+            ListenerArn: !Sub "arn:aws:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:listener/app/stratus-alb/0000000000000000/0000000000000000"
+            Priority: 1
+            Conditions:
+              - Field: path-pattern
+                Values:
+                  - "/*"
+
+Outputs:
+  StratusExampleFunction:
+    Description: Lambda function ARN
+    Value: !GetAtt StratusExampleFunction.Arn

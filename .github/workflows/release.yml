@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  # Triggers when a PR is merged into main (closed + merged = true).
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+permissions:
+  contents: write       # create tags and GitHub releases
+  packages: write       # push to GHCR if GoReleaser is configured for it
+  pull-requests: read
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Only run when the PR was actually merged (not just closed).
+  # ─────────────────────────────────────────────────────────────────────────
+  release:
+    name: GoReleaser — tag and publish
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.merged == true
+
+    steps:
+      - name: Checkout (full history for GoReleaser changelog)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+          cache-dependency-path: go.sum
+
+      # ── derive the next semantic version ─────────────────────────────────
+      # Read the latest tag and bump the patch version automatically.
+      # For a major / minor bump, push a tag manually before the merge.
+      - name: Compute next version
+        id: version
+        run: |
+          # Latest semver tag reachable from HEAD (falls back to v0.0.0).
+          LATEST=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          if [ -z "$LATEST" ]; then
+            LATEST="v0.0.0"
+          fi
+          echo "Latest tag: $LATEST"
+
+          MAJOR=$(echo "$LATEST" | cut -d. -f1 | tr -d 'v')
+          MINOR=$(echo "$LATEST" | cut -d. -f2)
+          PATCH=$(echo "$LATEST" | cut -d. -f3)
+          NEXT_PATCH=$((PATCH + 1))
+          NEXT="v${MAJOR}.${MINOR}.${NEXT_PATCH}"
+
+          echo "Next version: $NEXT"
+          echo "tag=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+
+      # ── update CHANGELOG before tagging ──────────────────────────────────
+      - name: Update CHANGELOG.md
+        env:
+          NEXT_TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          DATE=$(echo "$PR_MERGED_AT" | cut -d'T' -f1)
+          SHORT_SHA=${COMMIT_SHA:0:7}
+
+          # Build the new entry.
+          NEW_ENTRY="## ${NEXT_TAG} — ${DATE}
+
+**${PR_TITLE}**
+Merged by @${PR_AUTHOR} · PR #${PR_NUMBER} · commit \`${SHORT_SHA}\`
+
+### Changes
+"
+          # Collect commit subjects from this PR (commits reachable from HEAD
+          # but not from the base branch since the last tag).
+          COMMITS=$(git log --pretty=format:"- %s" \
+            $(git describe --tags --abbrev=0 HEAD^)..HEAD 2>/dev/null || \
+            git log --pretty=format:"- %s" HEAD)
+
+          NEW_ENTRY="${NEW_ENTRY}${COMMITS}
+
+---
+
+"
+          # Prepend to existing CHANGELOG (create if absent).
+          if [ -f CHANGELOG.md ]; then
+            echo -e "${NEW_ENTRY}$(cat CHANGELOG.md)" > CHANGELOG.md
+          else
+            echo -e "${NEW_ENTRY}" > CHANGELOG.md
+          fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "chore(changelog): update for ${NEXT_TAG} [skip ci]"
+          git push origin main
+
+      # ── create and push the tag ───────────────────────────────────────────
+      - name: Create and push tag ${{ steps.version.outputs.tag }}
+        run: |
+          git tag ${{ steps.version.outputs.tag }} -m "Release ${{ steps.version.outputs.tag }}"
+          git push origin ${{ steps.version.outputs.tag }}
+
+      # ── run GoReleaser ────────────────────────────────────────────────────
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # ── notify success ────────────────────────────────────────────────────
+      - name: Notify — release published
+        if: success()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "🚀 [stratus] ${{ steps.version.outputs.tag }} released"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            stratus ${{ steps.version.outputs.tag }} has been published to GitHub Releases.
+
+            PR      : ${{ github.event.pull_request.title }} (#${{ github.event.pull_request.number }})
+            Author  : ${{ github.event.pull_request.user.login }}
+            Commit  : ${{ github.sha }}
+            Release : ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ steps.version.outputs.tag }}
+
+      # ── notify failure ────────────────────────────────────────────────────
+      - name: Notify — release failed
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "❌ [stratus] Release FAILED — ${{ steps.version.outputs.tag }}"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            The GoReleaser release pipeline failed for stratus.
+
+            Attempted tag : ${{ steps.version.outputs.tag }}
+            PR            : ${{ github.event.pull_request.title }} (#${{ github.event.pull_request.number }})
+            Run           : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

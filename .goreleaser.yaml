@@ -1,0 +1,134 @@
+# GoReleaser configuration for github.com/brilliantminds-dev/stratus
+#
+# stratus is a Go *library*, not a standalone binary, so GoReleaser's job here
+# is to:
+#   1. Verify the module builds cleanly on the target platforms.
+#   2. Publish a GitHub Release with auto-generated release notes drawn from
+#      the CHANGELOG and the PR/commit history.
+#   3. Attach a source archive so consumers can audit the exact tree that was
+#      tagged.
+#
+# Run locally (dry-run):
+#   goreleaser release --snapshot --clean
+#
+# Run in CI (triggered by the release workflow after the tag is pushed):
+#   goreleaser release --clean
+
+version: 2
+
+project_name: stratus
+
+# ── metadata ──────────────────────────────────────────────────────────────
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"
+
+# ── before hooks ──────────────────────────────────────────────────────────
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+
+# ── builds ────────────────────────────────────────────────────────────────
+# We build the example Lambda binary to prove the library compiles correctly
+# on the Lambda target platforms.  The library itself has no main package.
+builds:
+  - id: stratus-example
+    main: ./example/cmd/api
+    binary: bootstrap
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - arm64
+      - amd64
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .Commit }}
+      - -X main.date={{ .Date }}
+    tags:
+      - lambda.norpc
+
+# ── archives ──────────────────────────────────────────────────────────────
+archives:
+  - id: stratus-example-archive
+    builds: [stratus-example]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    format: tar.gz
+    files:
+      - README.md
+      - LICENSE
+      - CHANGELOG.md
+
+# ── source archive ────────────────────────────────────────────────────────
+# Consumers can download the exact source tree that was released.
+source:
+  enabled: true
+  name_template: "{{ .ProjectName }}-{{ .Version }}-source"
+
+# ── checksums ─────────────────────────────────────────────────────────────
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+# ── changelog ─────────────────────────────────────────────────────────────
+changelog:
+  use: github
+  sort: asc
+  abbrev: 7
+  groups:
+    - title: "✨ Features"
+      regexp: '^.*?(feat|feature)(\(.+\))?!?:.+$'
+      order: 0
+    - title: "🐛 Bug fixes"
+      regexp: '^.*?fix(\(.+\))?!?:.+$'
+      order: 1
+    - title: "⚡ Performance"
+      regexp: '^.*?perf(\(.+\))?!?:.+$'
+      order: 2
+    - title: "🔒 Security"
+      regexp: '^.*?(sec|security)(\(.+\))?!?:.+$'
+      order: 3
+    - title: "📖 Documentation"
+      regexp: '^.*?docs(\(.+\))?!?:.+$'
+      order: 4
+    - title: "🧹 Chores"
+      regexp: '^.*?(chore|refactor|ci|test)(\(.+\))?!?:.+$'
+      order: 5
+    - title: "Other"
+      order: 99
+  filters:
+    exclude:
+      - "^Merge"
+      - "^chore\\(changelog\\)"   # skip the auto-changelog commit itself
+
+# ── GitHub release ────────────────────────────────────────────────────────
+release:
+  github:
+    owner: brilliantminds-dev
+    name: stratus
+  name_template: "{{ .ProjectName }} {{ .Tag }}"
+  header: |
+    ## stratus {{ .Tag }}
+
+    Serverless Go web framework for AWS Lambda — ALB & API Gateway.
+
+    > Install: `go get github.com/brilliantminds-dev/stratus@{{ .Tag }}`
+  footer: |
+    ---
+    **Full Changelog**: https://github.com/brilliantminds-dev/stratus/blob/main/CHANGELOG.md
+
+    Released by [GoReleaser](https://goreleaser.com) 🦾
+  draft: false
+  prerelease: auto   # tags like v1.0.0-rc.1 are marked pre-release
+
+# ── snapshot (local dry-run) ──────────────────────────────────────────────
+snapshot:
+  version_template: "{{ .Tag }}-snapshot-{{ .ShortCommit }}"
+
+# ── announce (optional future hook) ──────────────────────────────────────
+# announce:
+#   slack:
+#     enabled: false

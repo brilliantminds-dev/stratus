@@ -1,0 +1,47 @@
+services:
+
+  # ---------------------------------------------------------------------------
+  # OpenTelemetry Collector
+  #
+  # Receives OTLP traces and metrics from the Lambda function (or sam local
+  # invoke) on ports 4317 (gRPC) and 4318 (HTTP), batches them, and forwards
+  # them to the Desktop Viewer.
+  # ---------------------------------------------------------------------------
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: stratus-otel-collector
+    command: ["--config=/etc/otel/config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP gRPC  — used by gRPC exporters
+      - "4318:4318"   # OTLP HTTP  — used by the Stratus example (otlptracehttp)
+    networks:
+      - otel
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:13133/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # ---------------------------------------------------------------------------
+  # OTel Desktop Viewer  (https://github.com/CtrlSpice/otel-desktop-viewer)
+  #
+  # A lightweight local trace viewer.  Open http://localhost:8000 in your
+  # browser after running `docker compose up` to explore the traces produced
+  # by the example Lambda.
+  # ---------------------------------------------------------------------------
+  otel-desktop-viewer:
+    image: ghcr.io/ctrlspice/otel-desktop-viewer:latest
+    container_name: stratus-otel-desktop-viewer
+    ports:
+      - "8000:8000"   # Browser UI
+      - "7777:7777"   # OTLP/HTTP ingest from the collector
+    networks:
+      - otel
+    restart: unless-stopped
+
+networks:
+  otel:
+    driver: bridge

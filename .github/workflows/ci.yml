@@ -1,0 +1,340 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write   # for gosec SARIF upload
+  actions: read
+
+env:
+  GO_VERSION: "1.26"
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # JOB 1 — lint, format, security, vulnerability
+  # ─────────────────────────────────────────────────────────────────────────
+  precommit:
+    name: Pre-commit checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up Python (pre-commit runtime)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # ── tool installation ────────────────────────────────────────────────
+      - name: Install goimports
+        run: go install golang.org/x/tools/cmd/goimports@latest
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      - name: Install gosec
+        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+          args: --timeout=5m --out-format=colored-line-number
+          skip-cache: false
+
+      # ── format check ─────────────────────────────────────────────────────
+      - name: go fmt check
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not formatted:"
+            echo "$unformatted"
+            echo "Run 'gofmt -w .' to fix."
+            exit 1
+          fi
+
+      - name: goimports check
+        run: |
+          unimported=$(goimports -l .)
+          if [ -n "$unimported" ]; then
+            echo "The following files have import issues:"
+            echo "$unimported"
+            echo "Run 'goimports -w .' to fix."
+            exit 1
+          fi
+
+      # ── static analysis ──────────────────────────────────────────────────
+      - name: go vet
+        run: go vet ./...
+
+      # ── security scan ────────────────────────────────────────────────────
+      - name: gosec — security scan
+        run: |
+          gosec -quiet -exclude=G404 -fmt sarif -out gosec-results.sarif ./... || true
+          gosec -quiet -exclude=G404 ./...
+
+      - name: Upload gosec SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: gosec-results.sarif
+          category: gosec
+
+      # ── vulnerability check ──────────────────────────────────────────────
+      - name: govulncheck
+        run: govulncheck ./...
+
+      # ── pre-commit hooks ─────────────────────────────────────────────────
+      - name: pre-commit
+        id: precommit
+        uses: pre-commit/action@v3.0.1
+        timeout-minutes: 10
+
+      # ── upload pre-commit results ────────────────────────────────────────
+      - name: Upload pre-commit results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: precommit-results-${{ github.run_id }}
+          path: |
+            gosec-results.sarif
+          retention-days: 2
+
+      # ── notify on failure ────────────────────────────────────────────────
+      - name: Notify — pre-commit failed
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "❌ [stratus] Pre-commit checks FAILED — ${{ github.ref_name }} #${{ github.run_number }}"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            Pre-commit checks failed on the stratus repository.
+
+            Branch  : ${{ github.ref_name }}
+            Commit  : ${{ github.sha }}
+            Run     : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Author  : ${{ github.actor }}
+            Event   : ${{ github.event_name }}
+
+            Please review the logs and fix the issues before merging.
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # JOB 2 — unit tests + coverage
+  # ─────────────────────────────────────────────────────────────────────────
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    needs: precommit
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Run unit tests with coverage
+        run: |
+          go test -v -race -coverprofile=coverage.out -covermode=atomic ./internal/...
+          go tool cover -html=coverage.out -o coverage.html
+
+      - name: Assert coverage ≥ 80 %
+        uses: vladopajic/go-test-coverage@v2
+        with:
+          config: .testcoverage.yml
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results-${{ github.run_id }}
+          path: |
+            coverage.out
+            coverage.html
+          retention-days: 7
+
+      - name: Notify — tests failed
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "❌ [stratus] Unit tests FAILED — ${{ github.ref_name }} #${{ github.run_number }}"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            Unit tests failed on the stratus repository.
+
+            Branch  : ${{ github.ref_name }}
+            Commit  : ${{ github.sha }}
+            Run     : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Author  : ${{ github.actor }}
+            Event   : ${{ github.event_name }}
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # JOB 3 — sam local invoke (ALB integration smoke test)
+  # ─────────────────────────────────────────────────────────────────────────
+  sam-invoke:
+    name: SAM local invoke (smoke test)
+    runs-on: ubuntu-latest
+    needs: test
+
+    # Use the official AWS Go Lambda ECR image so the binary matches the
+    # Lambda execution environment exactly.
+    container:
+      image: public.ecr.aws/sam/build-go1.x:latest
+      options: >-
+        --privileged
+        --user root
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ca-certificates and utilities
+        run: |
+          yum install -y ca-certificates tar gzip unzip curl || \
+          apt-get install -y --no-install-recommends ca-certificates curl unzip || true
+
+      - name: Install AWS SAM CLI
+        run: |
+          if command -v sam &>/dev/null; then
+            echo "SAM CLI already present: $(sam --version)"
+          else
+            echo "Installing SAM CLI..."
+            curl -fsSL "https://github.com/aws/aws-sam-cli/releases/latest/download/aws-sam-cli-linux-x86_64.zip" \
+              -o /tmp/sam-cli.zip
+            unzip -q /tmp/sam-sam-cli.zip -d /tmp/sam-install
+            /tmp/sam-install/install
+            echo "/usr/local/bin" >> "$GITHUB_PATH"
+            echo "SAM CLI installed: $(sam --version)"
+          fi
+
+      - name: Build Lambda binary
+        working-directory: example
+        run: |
+          # Build the Go binary targeting Linux/arm64 (provided.al2023).
+          # We skip --use-container here because we are already inside the
+          # ECR Go build image and Docker-in-Docker is not available on
+          # GitHub-hosted runners in a container job.
+          GOARCH=arm64 GOOS=linux CGO_ENABLED=0 \
+            go build -tags lambda.norpc -o .aws-sam/build/StratusExampleFunction/bootstrap \
+            ./cmd/api/
+
+      - name: SAM local invoke (no Docker, pre-built)
+        working-directory: example
+        env:
+          OTEL_SERVICE_NAME: stratus-example-api
+          OTEL_EXPORTER_OTLP_ENDPOINT: http://localhost:4318
+          OTEL_EXPORTER_OTLP_INSECURE: "true"
+        run: |
+          # sam local invoke without --use-container uses the pre-built binary.
+          # We pass a minimal override so it does not try to pull a Docker image.
+          sam local invoke StratusExampleFunction \
+            --event alb_event.json \
+            --skip-pull-image \
+            --no-event \
+            --env-vars <(printf '{"StratusExampleFunction":{"OTEL_SERVICE_NAME":"stratus-example-api","OTEL_EXPORTER_OTLP_ENDPOINT":"http://localhost:4318","OTEL_EXPORTER_OTLP_INSECURE":"true"}}') \
+            2>&1 | tee sam-invoke-output.txt
+
+          # Validate the ALB response contains a statusCode field.
+          if ! grep -q '"statusCode"' sam-invoke-output.txt; then
+            echo "SAM invoke did not produce a valid ALB response."
+            cat sam-invoke-output.txt
+            exit 1
+          fi
+          echo "✅  SAM local invoke produced a valid ALB response."
+
+      - name: Upload SAM invoke artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sam-invoke-results-${{ github.run_id }}
+          path: |
+            example/sam-invoke-output.txt
+            example/.aws-sam/build/StratusExampleFunction/bootstrap
+          retention-days: 7
+
+      - name: Notify — SAM invoke failed
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "❌ [stratus] SAM local invoke FAILED — ${{ github.ref_name }} #${{ github.run_number }}"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            SAM local invoke smoke test failed on the stratus repository.
+
+            Branch  : ${{ github.ref_name }}
+            Commit  : ${{ github.sha }}
+            Run     : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Author  : ${{ github.actor }}
+            Event   : ${{ github.event_name }}
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # JOB 4 — notify all-green
+  # ─────────────────────────────────────────────────────────────────────────
+  notify-success:
+    name: Notify — all jobs passed
+    runs-on: ubuntu-latest
+    needs: [precommit, test, sam-invoke]
+    if: success()
+
+    steps:
+      - name: Send success email
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "✅ [stratus] CI passed — ${{ github.ref_name }} #${{ github.run_number }}"
+          to: brilliantmindsdev@gmail.com
+          from: Stratus CI <${{ secrets.MAIL_USERNAME }}>
+          body: |
+            All CI checks passed on the stratus repository.
+
+            Branch  : ${{ github.ref_name }}
+            Commit  : ${{ github.sha }}
+            Run     : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Author  : ${{ github.actor }}
+            Event   : ${{ github.event_name }}
+
+            Artifacts saved:
+              • precommit-results-${{ github.run_id }}  (2 days)
+              • unit-test-results-${{ github.run_id }}  (7 days)
+              • sam-invoke-results-${{ github.run_id }} (7 days)
